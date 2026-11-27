@@ -1869,6 +1869,12 @@ impl FileScheduler {
         }
     }
 
+    /// The current coalescing gap: ranges at most this many bytes apart are
+    /// read together.
+    pub fn block_size(&self) -> u64 {
+        self.block_size
+    }
+
     /// Returns a copy of this scheduler that turns the ranges of each request
     /// into the reads `planner` plans (see
     /// [`lance_core::utils::request_planner`]) instead of merging ranges at
