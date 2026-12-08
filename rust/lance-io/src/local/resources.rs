@@ -80,7 +80,7 @@ impl LocalObjectReader {
                 io_parallelism,
                 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
                 nowait_unsupported: Arc::default(),
-                size: tokio::sync::OnceCell::new_with(known_size),
+                size: tokio::sync::OnceCell::new_with(known_size.map(|size| size as u64)),
                 path,
                 io_tracker,
             }) as Box<dyn crate::traits::Reader>)

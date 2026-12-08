@@ -1371,24 +1371,14 @@ impl ScanScheduler {
         let reader = if let Some(pool) = self.memory_pool.get_or_init(|| None) {
             // SmallReader caches the entire object. Open the actual backend in
             // this mode, including admission and ownership for open/HEAD tasks.
-            let known_size = file_size_bytes
-                .get()
-                .map(|size| {
-                    usize::try_from(u64::from(size)).map_err(|_| {
-                        Error::invalid_input(format!("cached local file size={size} exceeds usize"))
-                    })
-                })
-                .transpose()?;
-            let reader = self
-                .object_store
-                .open_with_memory_reserver(path, known_size, pool.clone())
-                .await?;
-            let size = u64::try_from(reader.size().await?)
-                .map_err(|_| Error::invalid_input("local file size exceeds u64"))?;
-            if let Some(size) = NonZero::new(size) {
-                file_size_bytes.set(size);
-            }
-            reader
+            let known_size = usize::try_from(file_size_bytes).map_err(|_| {
+                Error::invalid_input(format!(
+                    "cached local file size={file_size_bytes} exceeds usize"
+                ))
+            })?;
+            self.object_store
+                .open_with_memory_reserver(path, Some(known_size), pool.clone())
+                .await?
         } else {
             self.object_store
                 .open_with_size_u64(path, file_size_bytes)
@@ -2516,8 +2506,13 @@ impl FileScheduler {
             BYTES_READ_COUNTER.fetch_add(total_bytes, Ordering::Release);
         }
 
-        let final_bytes = slice_request_bytes(&request, &updated_requests, &bytes_vec, self.reader.memory_reserver().as_ref())?;
-        SubmittedRequest::Ready(Ok(final_bytes), reservation)
+        let final_bytes = slice_request_bytes(
+            &request,
+            &updated_requests,
+            &bytes_vec,
+            self.reader.memory_reserver().as_ref(),
+        );
+        SubmittedRequest::Ready(final_bytes, reservation)
     }
 
     /// Submit a single IOP to the reader

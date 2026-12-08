@@ -379,7 +379,7 @@ impl TakeStream {
                             .await?;
                 }
                 let rows = unique_addrs.len() as u64;
-                Some(admission.reserve(rows, estimate).await)
+                Some(admission.reserve(rows, estimate).await?)
             }
             None => None,
         };

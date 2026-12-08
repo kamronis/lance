@@ -154,7 +154,7 @@ pub(super) fn prepare_reader(
                     };
                     let rows = fragment.physical_rows().await? as u64;
                     let estimate = reader.estimate_read(vec![0..rows].into()).await?;
-                    let unit = admission.reserve(rows, estimate).await;
+                    let unit = admission.reserve(rows, estimate).await?;
                     let tasks = reader
                         .with_io_stats(unit.clone())
                         .read_all(batch_size)

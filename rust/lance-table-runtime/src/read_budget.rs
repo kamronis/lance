@@ -22,13 +22,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use arrow_array::RecordBatch;
 use datafusion::execution::memory_pool::MemoryReservation;
-use lance_core::{Error, Result, utils::memory::MemoryReserver};
 use lance_core::utils::io_stats::IoStatsRecorder;
-use lance_file::reader::ReadEstimate;
-use lance_encoding::decoder::DecodeResources;
+use lance_core::{Error, Result, utils::memory::MemoryReserver};
 use lance_datafusion::resources::{
     DataFusionMemoryReserver, flat_batch_allowance, retain_batch_backing,
 };
+use lance_encoding::decoder::DecodeResources;
+use lance_file::reader::ReadEstimate;
 use lance_io::read_budget::{Admission, BudgetReader, Reservation};
 
 use crate::FragmentReader;
@@ -537,11 +537,7 @@ pub struct UnitAdmission {
 impl UnitAdmission {
     /// Waits until `rows` loading `estimate` may be read and reserves their
     /// pages and decoded data, which are in memory at once.
-    pub async fn reserve(
-        self,
-        rows: u64,
-        estimate: ReadEstimate,
-    ) -> Result<Arc<UnitReservation>> {
+    pub async fn reserve(self, rows: u64, estimate: ReadEstimate) -> Result<Arc<UnitReservation>> {
         self.reserve_with_probe(rows, estimate, None).await
     }
 
@@ -611,7 +607,7 @@ impl UnitAdmission {
                 reserved_pages: estimate.bytes,
                 probe,
             }),
-        })
+        }))
     }
 }
 
@@ -678,9 +674,9 @@ impl UnitReservation {
     /// The operation pool and an owner that keeps the unit's backing charge
     /// alive through a detached native decode task.
     pub fn decode_resources(&self) -> Option<DecodeResources> {
-        self.hard_backing.as_ref().map(|backing| {
-            DecodeResources::new(backing.pool.clone(), backing.lease.clone())
-        })
+        self.hard_backing
+            .as_ref()
+            .map(|backing| DecodeResources::new(backing.pool.clone(), backing.lease.clone()))
     }
 
     /// Attach the unit's pre-admitted backing owner to the decoded batch so
@@ -819,19 +815,25 @@ mod tests {
         let unit = scan
             .admission()
             .reserve(100, estimate(1000, 100, 500))
-            .await;
+            .await
+            .unwrap();
         // Another reader's unit: the scan's own next one waits until the
         // first is measured.
         let unused = scan
             .sibling()
             .admission()
             .reserve(100, estimate(1000, 100, 500))
-            .await;
+            .await
+            .unwrap();
         assert_eq!(budget.reserved_bytes(), 2 * unmeasured);
         drop(unused);
         // Exactly what the metadata says when it knows every byte, and nothing
         // is learned from it.
-        let known = scan.admission().reserve(100, estimate(1000, 100, 0)).await;
+        let known = scan
+            .admission()
+            .reserve(100, estimate(1000, 100, 0))
+            .await
+            .unwrap();
         assert_eq!(budget.reserved_bytes(), unmeasured + 1100);
         drop(known);
         let batch =
@@ -846,7 +848,8 @@ mod tests {
         let _next = scan
             .admission()
             .reserve(100, estimate(1000, 100, 500))
-            .await;
+            .await
+            .unwrap();
         assert_eq!(budget.reserved_bytes(), 2 * (1000 + decoded));
     }
 
@@ -869,26 +872,27 @@ mod tests {
             .collect();
         let third = pending.pop().unwrap();
         let second = pending.pop().unwrap();
-        let first = pending.pop().unwrap().await.unwrap();
+        let first = pending.pop().unwrap().await.unwrap().unwrap();
         wait_for_waiters(&budget, 2).await;
         assert!(!second.is_finished() && !third.is_finished());
 
         // Measuring the first lets the rest through at the measured size.
         first.observe_decoded(&small_batch());
-        let second = second.await.unwrap();
-        let third = third.await.unwrap();
+        let second = second.await.unwrap().unwrap();
+        let third = third.await.unwrap().unwrap();
         assert!(scan.decoded.measured());
         drop((first, second, third));
         assert_eq!(budget.reserved_bytes(), 0);
 
         // A fully sized unit is never held back.
         let (_, scan) = scan_budget();
-        let _probe = scan.admission().reserve(10, unknown).await;
+        let _probe = scan.admission().reserve(10, unknown).await.unwrap();
         let _known = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             scan.admission().reserve(10, estimate(1000, 1000, 0)),
         )
         .await
+        .unwrap()
         .unwrap();
     }
 
@@ -897,18 +901,18 @@ mod tests {
     async fn test_start_gate_opens_when_its_unit_is_dropped() {
         let (budget, scan) = scan_budget();
         let unknown = estimate(1000, 0, 1000);
-        let first = scan.admission().reserve(10, unknown).await;
+        let first = scan.admission().reserve(10, unknown).await.unwrap();
         let second = tokio::spawn(scan.admission().reserve(10, unknown));
         wait_for_waiters(&budget, 1).await;
         assert!(!second.is_finished());
         drop(first);
-        let second = second.await.unwrap();
+        let second = second.await.unwrap().unwrap();
         // Still unmeasured: the next unit waits for this one.
         let third = tokio::spawn(scan.admission().reserve(10, unknown));
         wait_for_waiters(&budget, 1).await;
         assert!(!third.is_finished());
         second.observe_decoded(&small_batch());
-        third.await.unwrap();
+        third.await.unwrap().unwrap();
     }
 
     /// A scan counts as measured only once it has learned a ratio, even when
@@ -916,7 +920,11 @@ mod tests {
     #[tokio::test]
     async fn test_measured_scan_has_learned_a_ratio() {
         let (_, scan) = scan_budget();
-        let unit = scan.admission().reserve(10, estimate(1000, 100, 500)).await;
+        let unit = scan
+            .admission()
+            .reserve(10, estimate(1000, 100, 500))
+            .await
+            .unwrap();
         // Only the 500 bytes of known size were requested.
         unit.record_request(&[0..500]);
         let batch = small_batch();
@@ -979,7 +987,8 @@ mod tests {
         let unit = scan
             .admission()
             .reserve(100, estimate(1000, 100, 500))
-            .await;
+            .await
+            .unwrap();
         let unmeasured = 1000 + 100 + 500 * UNMEASURED_DECODED_PER_RAW as u64;
         // Within the estimate: nothing changes.
         unit.record_request(&[0..400, 400..1000]);
@@ -1014,7 +1023,11 @@ mod tests {
     #[tokio::test]
     async fn test_charge_output(#[case] output: u64, #[case] reserved: u64) {
         let (budget, scan) = scan_budget();
-        let unit = scan.admission().reserve(100, estimate(1000, 500, 0)).await;
+        let unit = scan
+            .admission()
+            .reserve(100, estimate(1000, 500, 0))
+            .await
+            .unwrap();
         let output = unit.charge_output(output);
         assert_eq!(budget.reserved_bytes(), reserved);
         drop(unit);
@@ -1029,7 +1042,11 @@ mod tests {
     async fn test_charge_output_keeps_pages_requested_meanwhile() {
         let (_budget, scan) = scan_budget();
         for _ in 0..1000 {
-            let unit = scan.admission().reserve(100, estimate(1000, 1000, 0)).await;
+            let unit = scan
+                .admission()
+                .reserve(100, estimate(1000, 1000, 0))
+                .await
+                .unwrap();
             let requests = {
                 let unit = unit.clone();
                 std::thread::spawn(move || {
